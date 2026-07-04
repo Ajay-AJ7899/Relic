@@ -16,8 +16,20 @@ import asyncio
 from typing import Any
 
 from backend import config  # noqa: F401  (sets Cognee env before cognee import)
-from backend.graph.models import EXPECTED_EDGES
-from backend.ingestion.github_client import fetch_repo, fetch_repo_totals, parse_repo_url
+from backend.graph.models import EXPECTED_EDGES, Commit
+from backend.graph.symbols import (
+    build_symbols,
+    index_head_symbols,
+    join_commits_to_symbols_historical,
+)
+from backend.ingestion.code_parser import language_for
+from backend.ingestion.github_client import (
+    fetch_file_contents,
+    fetch_file_contents_at,
+    fetch_repo,
+    fetch_repo_totals,
+    parse_repo_url,
+)
 from backend.ingestion.mappers import map_repository
 
 import cognee
@@ -48,6 +60,34 @@ async def build_graph(
     points = map_repository(repository)
     if not points:
         raise RuntimeError(f"No graph data produced for {slug}.")
+
+    # Code layer: parse changed source files at HEAD into Symbol nodes, then link
+    # each commit to the symbols its changed-line ranges actually touched.
+    commits = [p for p in points if isinstance(p, Commit)]
+    source_paths = sorted({
+        cf["path"]
+        for c in commits
+        for cf in (c.changed_files or [])
+        if cf.get("path") and language_for(cf["path"])
+    })
+    print(f"        parsing {len(source_paths)} source files at HEAD for symbols...")
+    file_texts = await fetch_file_contents(owner, name, source_paths)
+    symbols, _symbols_by_path = build_symbols(slug, file_texts)
+    head_by_path_name = index_head_symbols(symbols)
+
+    # Blame-accurate join: parse each changed file AS IT WAS at each commit, so a
+    # commit's changed lines map to the symbol name it touched then (fixes drift).
+    rev_pairs = sorted({
+        (c.sha, cf["path"])
+        for c in commits
+        for cf in (c.changed_files or [])
+        if cf.get("path") and language_for(cf["path"]) and cf.get("added_ranges")
+    })
+    print(f"        parsing {len(rev_pairs)} file revisions for blame-accurate symbol mapping...")
+    blobs_at = await fetch_file_contents_at(owner, name, list(rev_pairs))
+    symbol_edges = join_commits_to_symbols_historical(commits, head_by_path_name, blobs_at)
+    points += symbols
+    print(f"        extracted {len(symbols)} symbols; wired {symbol_edges} commit->symbol edges")
 
     # Scope every node to this repo's NodeSet so graphs never bleed across repos.
     node_set = NodeSet(name=f"repo:{slug}")

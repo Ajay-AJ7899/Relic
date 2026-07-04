@@ -40,19 +40,33 @@ class File(DataPoint):
     metadata: dict = {"index_fields": ["path"]}
 
 
+class Symbol(DataPoint):
+    """A code symbol (function / method / class) parsed from a file at HEAD."""
+    path: str
+    name: str
+    kind: str                    # function | method | class
+    start_line: int
+    end_line: int
+    language: str
+    metadata: dict = {"index_fields": ["name"]}
+
+
 class Issue(DataPoint):
     number: int
     title: str
     body: str
+    discussion: str = ""                           # concatenated issue comments
     state: str = "closed"
     raised_by: SkipValidation[Any] = None          # edge -> Person
-    metadata: dict = {"index_fields": ["title", "body"]}
+    assigned_to: SkipValidation[Any] = None        # edge -> list[Person]
+    metadata: dict = {"index_fields": ["title", "body", "discussion"]}
 
 
 class PullRequest(DataPoint):
     number: int
     title: str
     discussion: str
+    opened_by: SkipValidation[Any] = None          # edge -> Person (who opened the PR)
     closes: SkipValidation[Any] = None             # edge -> Issue
     reviewed_by: SkipValidation[Any] = None        # edge -> list[Person]
     metadata: dict = {"index_fields": ["title", "discussion"]}
@@ -61,20 +75,27 @@ class PullRequest(DataPoint):
 class Commit(DataPoint):
     sha: str
     message: str
+    committed_at: str = ""                          # ISO timestamp (for ranking history)
     part_of: SkipValidation[Any] = None            # edge -> PullRequest
     authored_by: SkipValidation[Any] = None        # edge -> Person
-    modifies: SkipValidation[Any] = None           # edge -> list[File]
+    modifies: SkipValidation[Any] = None           # edge -> list[File | Symbol] (what THIS commit changed)
     supersedes: SkipValidation[Any] = None         # edge -> Commit
+    # Per-file changed-line detail for this commit (stored as a node property, not
+    # an edge): [{path, status, additions, deletions, added_ranges, deleted_ranges}].
+    # Needed to map commits -> functions in the next step.
+    changed_files: SkipValidation[Any] = None
     metadata: dict = {"index_fields": ["message"]}
 
 
 # The typed edges the graph should contain once a repo is ingested. Used by the
 # builder's read-back verification.
 EXPECTED_EDGES = {
-    "modifies",       # Commit -> File
+    "modifies",       # Commit -> File | Symbol
     "part_of",        # Commit -> PullRequest
     "closes",         # PullRequest -> Issue
+    "opened_by",      # PullRequest -> Person
     "raised_by",      # Issue -> Person
+    "assigned_to",    # Issue -> Person
     "authored_by",    # Commit -> Person
     "reviewed_by",    # PullRequest -> Person
     "supersedes",     # Commit -> Commit

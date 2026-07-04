@@ -56,3 +56,8 @@ export function askQuestion(question, repoUrl) {
 export function askNaive(question, repoUrl) {
   return post('/query/naive', { question, repo_url: repoUrl || null })
 }
+
+// Anchored, symbol-level "why" -> { found, symbol, answer, chain, citations, subgraph, commits }
+export function askSymbol({ file, symbol, repoUrl }) {
+  return post('/query/symbol', { file, symbol: symbol || null, repo_url: repoUrl || null })
+}

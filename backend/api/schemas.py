@@ -62,6 +62,30 @@ class NaiveQueryResponse(BaseModel):
     sources: list[dict[str, Any]]
 
 
+class SymbolQueryRequest(BaseModel):
+    file: str = Field(..., description="repo-relative path, e.g. 'index.js'")
+    symbol: Optional[str] = Field(None, description="function/method/class name, e.g. 'run'")
+    line: Optional[int] = Field(None, description="line number (resolved to the enclosing symbol)")
+    repo_url: Optional[str] = Field(None, description="'owner/name' or URL")
+    question: Optional[str] = Field(None, description="optional explicit question")
+
+
+class SymbolQueryResponse(BaseModel):
+    # Anchored, symbol-level "why": that function's own decision chain.
+    found: bool
+    repo: Optional[str] = None
+    file: Optional[str] = None
+    question: Optional[str] = None
+    symbol: dict[str, Any] = {}
+    answer: Optional[str] = None
+    chain: list[dict[str, Any]] = []
+    commits: list[dict[str, Any]] = []   # ranked commit -> PR -> issue
+    citations: list[dict[str, Any]] = []
+    subgraph: dict[str, Any] = {}
+    commit_count: int = 0
+    error: Optional[str] = None
+
+
 # --- /health ----------------------------------------------------------------
 class HealthResponse(BaseModel):
     status: str

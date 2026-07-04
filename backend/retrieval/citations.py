@@ -15,7 +15,9 @@ MEANINGFUL_EDGES = {
     "modifies",
     "part_of",
     "closes",
+    "opened_by",
     "raised_by",
+    "assigned_to",
     "authored_by",
     "reviewed_by",
     "supersedes",
@@ -76,6 +78,16 @@ def describe_node(props: dict[str, Any], repo_slug: str) -> dict[str, Any]:
             "key": path,
             "label": path,
             "url": f"{base}/blob/HEAD/{path}" if path else None,
+        }
+    if ntype == "Symbol":
+        path, name = props.get("path") or "", props.get("name") or ""
+        start, end = props.get("start_line"), props.get("end_line")
+        anchor = f"#L{start}-L{end}" if start and end else ""
+        return {
+            "type": "Symbol",
+            "key": f"{path}::{name}",
+            "label": f"{props.get('kind', 'symbol')} {name}() @ {path}:{start}",
+            "url": f"{base}/blob/HEAD/{path}{anchor}" if path else None,
         }
     return {"type": ntype, "key": props.get("name"), "label": props.get("name") or ntype, "url": None}
 

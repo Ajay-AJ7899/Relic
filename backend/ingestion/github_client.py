@@ -14,7 +14,9 @@ The three connections are fetched independently and assembled into the same
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from typing import Any, Callable, Optional
 
 import httpx
@@ -22,6 +24,39 @@ import httpx
 from backend import config
 
 _PAGE_SIZE = 100  # GitHub GraphQL hard cap on `first:` per connection
+_REST_BASE = "https://api.github.com"
+_COMMIT_FILE_CONCURRENCY = 4  # parallel calls (gentle enough to avoid GitHub's secondary limit)
+_MAX_RATE_RETRIES = 6         # retries on 403/429 rate-limit responses
+_MAX_WAIT = 75                # cap a single backoff wait (seconds)
+
+
+async def _request_with_retry(
+    client: httpx.AsyncClient, method: str, url: str, *, headers: dict, json: dict | None = None
+) -> httpx.Response:
+    """Issue a GitHub request, backing off + retrying on primary/secondary rate
+    limits (403/429). Respects Retry-After and X-RateLimit-Reset when present."""
+    for attempt in range(_MAX_RATE_RETRIES + 1):
+        resp = await client.request(method, url, headers=headers, json=json)
+        if resp.status_code not in (403, 429) or attempt == _MAX_RATE_RETRIES:
+            return resp
+        # Figure out how long to wait.
+        retry_after = resp.headers.get("Retry-After")
+        remaining = resp.headers.get("X-RateLimit-Remaining")
+        reset = resp.headers.get("X-RateLimit-Reset")
+        body = (resp.text or "").lower()
+        if retry_after and retry_after.isdigit():
+            wait = float(retry_after)
+        elif remaining == "0" and reset:
+            wait = max(0.0, float(reset) - time.time()) + 1
+        elif "rate limit" in body or "abuse" in body:  # secondary limit, no header
+            wait = min(_MAX_WAIT, 2 ** attempt + 5)
+        else:
+            return resp  # a real 403 (auth/permission), not a rate limit
+        await asyncio.sleep(min(wait, _MAX_WAIT))
+    return resp
+
+# Diff hunk header: @@ -old_start,old_count +new_start,new_count @@
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 # Recent commits on the default branch. associatedPullRequests links each commit
 # back to the PR it landed in (-> part_of / modifies in the mapper).
@@ -62,10 +97,17 @@ query PRs($owner: String!, $name: String!, $first: Int!, $after: String) {
         author { login }
         reviews(first: 50) { nodes { author { login } body state } }
         comments(first: 50) { nodes { author { login } body } }
-        files(first: 100) { nodes { path } }
         closingIssuesReferences(first: 10) { nodes { number } }
       }
     }
+  }
+}
+"""
+
+_BLOB_QUERY = """
+query Blob($owner: String!, $name: String!, $expr: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $expr) { ... on Blob { text isBinary byteSize } }
   }
 }
 """
@@ -75,7 +117,12 @@ query Issues($owner: String!, $name: String!, $first: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title body state author { login } }
+      nodes {
+        number title body state
+        author { login }
+        assignees(first: 10) { nodes { login } }
+        comments(first: 50) { nodes { author { login } body } }
+      }
     }
   }
 }
@@ -116,8 +163,9 @@ def parse_repo_url(repo_url: str) -> tuple[str, str]:
 
 
 async def _run(client: httpx.AsyncClient, headers: dict, query: str, variables: dict) -> dict:
-    resp = await client.post(
-        config.GITHUB_GRAPHQL_URL, json={"query": query, "variables": variables}, headers=headers
+    resp = await _request_with_retry(
+        client, "POST", config.GITHUB_GRAPHQL_URL, headers=headers,
+        json={"query": query, "variables": variables},
     )
     if resp.status_code == 401:
         raise GitHubError("GitHub rejected the token (401). Check GITHUB_TOKEN.")
@@ -158,6 +206,117 @@ async def _paginate(
             break
         cursor = info.get("endCursor")
     return collected[:limit]
+
+
+def _parse_hunks(patch: Optional[str]) -> tuple[list[list[int]], list[list[int]]]:
+    """Diff patch -> (added_ranges, deleted_ranges) as inclusive [start, end] lines.
+
+    added_ranges are on the NEW file (where lines were added/modified); deleted
+    are on the OLD file. A missing count in the header means 1 line; a 0 count
+    (pure insertion/deletion on the other side) contributes no range.
+    """
+    added: list[list[int]] = []
+    deleted: list[list[int]] = []
+    for line in (patch or "").splitlines():
+        m = _HUNK_RE.match(line)
+        if not m:
+            continue
+        old_start, old_count, new_start, new_count = m.groups()
+        os_, ns = int(old_start), int(new_start)
+        oc = int(old_count) if old_count is not None else 1
+        nc = int(new_count) if new_count is not None else 1
+        if nc > 0:
+            added.append([ns, ns + nc - 1])
+        if oc > 0:
+            deleted.append([os_, os_ + oc - 1])
+    return added, deleted
+
+
+async def _fetch_commit_files(
+    client: httpx.AsyncClient, owner: str, name: str, oid: str, headers: dict
+) -> list[dict[str, Any]]:
+    """REST: the files a single commit ACTUALLY changed, with per-file line ranges."""
+    resp = await _request_with_retry(
+        client, "GET", f"{_REST_BASE}/repos/{owner}/{name}/commits/{oid}", headers=headers
+    )
+    if resp.status_code != 200:
+        return []
+    changed: list[dict[str, Any]] = []
+    for f in resp.json().get("files") or []:
+        path = f.get("filename")
+        if not path:
+            continue
+        added, deleted = _parse_hunks(f.get("patch"))
+        changed.append({
+            "path": path,
+            "status": f.get("status"),
+            "additions": f.get("additions", 0),
+            "deletions": f.get("deletions", 0),
+            "added_ranges": added,
+            "deleted_ranges": deleted,
+        })
+    return changed
+
+
+async def fetch_file_contents(
+    owner: str, name: str, paths: list[str], token: str | None = None, ref: str = "HEAD"
+) -> dict[str, str]:
+    """Fetch each path's text at `ref` (default HEAD) via GraphQL blobs -> {path: text}.
+
+    Paths missing at HEAD (deleted/renamed) or binary are skipped.
+    """
+    token = token or config.GITHUB_TOKEN
+    if not token or not paths:
+        return {}
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "relic-ingestion"}
+    result: dict[str, str] = {}
+    sem = asyncio.Semaphore(_COMMIT_FILE_CONCURRENCY)
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        async def one(path: str) -> None:
+            async with sem:
+                try:
+                    data = await _run(client, headers, _BLOB_QUERY,
+                                      {"owner": owner, "name": name, "expr": f"{ref}:{path}"})
+                except GitHubError:
+                    return
+                obj = data["repository"].get("object")
+                if obj and not obj.get("isBinary") and obj.get("text") is not None:
+                    result[path] = obj["text"]
+
+        await asyncio.gather(*(one(p) for p in paths))
+    return result
+
+
+async def fetch_file_contents_at(
+    owner: str, name: str, pairs: list[tuple[str, str]], token: str | None = None
+) -> dict[tuple[str, str], str]:
+    """Fetch each (commit_sha, path)'s text at that revision -> {(sha, path): text}.
+
+    Used for blame-accurate symbol mapping: parse a file as it was AT the commit,
+    so a commit's changed lines map to the symbol that contained them then.
+    """
+    token = token or config.GITHUB_TOKEN
+    if not token or not pairs:
+        return {}
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "relic-ingestion"}
+    result: dict[tuple[str, str], str] = {}
+    sem = asyncio.Semaphore(_COMMIT_FILE_CONCURRENCY)
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        async def one(sha: str, path: str) -> None:
+            async with sem:
+                try:
+                    data = await _run(client, headers, _BLOB_QUERY,
+                                      {"owner": owner, "name": name, "expr": f"{sha}:{path}"})
+                except GitHubError:
+                    return
+                obj = data["repository"].get("object")
+                if obj and not obj.get("isBinary") and obj.get("text") is not None:
+                    result[(sha, path)] = obj["text"]
+
+        await asyncio.gather(*(one(sha, path) for sha, path in pairs))
+    return result
 
 
 async def fetch_repo_totals(owner: str, name: str, token: str | None = None) -> dict[str, int]:
@@ -206,12 +365,30 @@ async def fetch_repo(
         target = (data["repository"].get("defaultBranchRef") or {}).get("target") or {}
         return target.get("history")
 
+    rest_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "relic-ingestion",
+    }
+
     async with httpx.AsyncClient(timeout=60) as client:
         commits = await _paginate(client, headers, _COMMITS_QUERY, owner, name, commits_conn, commit_limit)
         prs = await _paginate(client, headers, _PRS_QUERY, owner, name,
                               lambda d: d["repository"].get("pullRequests"), pr_limit)
         issues = await _paginate(client, headers, _ISSUES_QUERY, owner, name,
                                  lambda d: d["repository"].get("issues"), issue_limit)
+
+        # Enrich each commit with the files IT actually changed (+ line ranges),
+        # which GraphQL can't provide -- one REST call per commit, bounded.
+        sem = asyncio.Semaphore(_COMMIT_FILE_CONCURRENCY)
+
+        async def _enrich(node: dict) -> None:
+            async with sem:
+                node["changedFiles"] = await _fetch_commit_files(
+                    client, owner, name, node["oid"], rest_headers
+                )
+
+        await asyncio.gather(*(_enrich(n) for n in commits))
 
     return {
         "nameWithOwner": f"{owner}/{name}",

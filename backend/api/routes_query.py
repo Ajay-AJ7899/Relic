@@ -10,10 +10,16 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from backend import config  # noqa: F401  (sets Cognee env before cognee import)
-from backend.api.schemas import NaiveQueryResponse, QueryRequest, QueryResponse
+from backend.api.schemas import (
+    NaiveQueryResponse,
+    QueryRequest,
+    QueryResponse,
+    SymbolQueryRequest,
+    SymbolQueryResponse,
+)
 from backend.ingestion.github_client import GitHubError, parse_repo_url
 from backend.retrieval.naive import naive_answer
-from backend.retrieval.query import answer_question
+from backend.retrieval.query import answer_question, answer_symbol
 
 router = APIRouter()
 
@@ -51,3 +57,30 @@ async def query_naive(req: QueryRequest) -> NaiveQueryResponse:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     return NaiveQueryResponse(answer=result["answer"], sources=result["sources"])
+
+
+@router.post("/query/symbol", response_model=SymbolQueryResponse)
+async def query_symbol(req: SymbolQueryRequest) -> SymbolQueryResponse:
+    """Anchored, symbol-level 'why' — the decision chain behind one function."""
+    repo = None
+    if req.repo_url:
+        try:
+            owner, name = parse_repo_url(req.repo_url)
+            repo = f"{owner}/{name}"
+        except GitHubError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        r = await answer_symbol(repo, req.file, symbol=req.symbol, line=req.line, question=req.question)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    return SymbolQueryResponse(
+        found=r.get("found", False),
+        repo=r.get("repo"), file=r.get("file"), question=r.get("question"),
+        symbol=r.get("symbol", {}), answer=r.get("answer"),
+        chain=r.get("chain", []), commits=r.get("commits", []),
+        citations=r.get("citations", []), subgraph=r.get("subgraph", {}),
+        commit_count=r.get("commit_count", 0), error=r.get("error"),
+    )

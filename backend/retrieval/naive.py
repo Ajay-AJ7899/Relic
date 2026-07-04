@@ -24,14 +24,9 @@ from backend.retrieval.citations import describe_node
 from backend.retrieval.query import _load_graph
 
 # The same node text collections Relic's graph is built from.
-_COLLECTIONS = [
-    "Issue_title",
-    "Issue_body",
-    "PullRequest_title",
-    "PullRequest_discussion",
-    "Commit_message",
-    "File_path",
-]
+# Same collections the graph path searches (import to keep the comparison fair:
+# both sides see identical data — the only difference is graph traversal).
+from backend.retrieval.query import _ENTRY_COLLECTIONS as _COLLECTIONS
 
 _FLAT_SYSTEM = (
     "You are a helpful coding assistant. Answer the user's question using the "
@@ -42,11 +37,15 @@ _FLAT_SYSTEM = (
 def _node_text(props: dict[str, Any]) -> str:
     t = props.get("type")
     if t == "Issue":
-        return f"Issue #{props.get('number')}: {props.get('title')}. {props.get('body') or ''}".strip()
+        disc = (props.get("discussion") or "").strip()
+        tail = f" Comments: {disc}" if disc and disc != (props.get("title") or "") else ""
+        return f"Issue #{props.get('number')}: {props.get('title')}. {props.get('body') or ''}{tail}".strip()
     if t == "PullRequest":
         return f"PR #{props.get('number')}: {props.get('title')}. {props.get('discussion') or ''}".strip()
     if t == "Commit":
         return f"Commit {(props.get('sha') or '')[:7]}: {props.get('message')}".strip()
+    if t == "Symbol":
+        return f"Symbol {props.get('kind')} {props.get('name')} in {props.get('path')}"
     if t == "File":
         return f"File {props.get('path')}"
     if t == "Person":

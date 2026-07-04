@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive } from './api/client'
+import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive, askSymbol } from './api/client'
 import { colorFor, ENTITY_ORDER } from './entities'
 import RepoInput from './components/RepoInput'
 import AnswerPanel from './components/AnswerPanel'
@@ -24,6 +24,10 @@ export default function App() {
   const [compareMode, setCompareMode] = useState(false)
   const [fullGraph, setFullGraph] = useState(null)
   const [error, setError] = useState(null)
+  const [mode, setMode] = useState('repo')       // 'repo' | 'symbol'
+  const [symFile, setSymFile] = useState('')
+  const [symName, setSymName] = useState('')
+  const [symbolInfo, setSymbolInfo] = useState(null)
 
   useEffect(() => { checkHealth().then(setHealth) }, [])
 
@@ -76,8 +80,25 @@ export default function App() {
     }
   }
 
+  async function handleAskSymbol() {
+    const file = symFile.trim(); const symbol = symName.trim()
+    if (!file || !symbol || asking) return
+    setError(null); setAsking(true); setResult(null); setNaive(null); setSymbolInfo(null); setFullGraph(null)
+    try {
+      const r = await askSymbol({ file, symbol, repoUrl: summary.repo })
+      if (!r.found) { setError(r.error || 'Symbol not found'); return }
+      setSymbolInfo(r.symbol)
+      setResult({ answer: r.answer, chain: r.chain, citations: r.citations, subgraph: r.subgraph, question: r.question })
+    } catch (e) {
+      setError(e.message || 'Symbol query failed')
+    } finally {
+      setAsking(false)
+    }
+  }
+
   function reset() {
-    setSummary(null); setResult(null); setNaive(null); setFullGraph(null); setQuestion(''); setError(null)
+    setSummary(null); setResult(null); setNaive(null); setFullGraph(null)
+    setQuestion(''); setSymbolInfo(null); setSymFile(''); setSymName(''); setError(null)
   }
 
   return (
@@ -138,33 +159,84 @@ export default function App() {
 
             {/* question bar */}
             <div className="card card-pad fade-in" style={{ marginBottom: 22 }}>
-              <div className="input-row" style={{ maxWidth: '100%' }}>
-                <div className="input-wrap">
-                  <span className="icon">?</span>
-                  <input
-                    className="field"
-                    placeholder="Ask why… e.g. why does this handle X the way it does?"
-                    value={question}
-                    disabled={asking}
-                    onChange={(e) => setQuestion(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleAsk()}
-                  />
-                </div>
-                <button className="btn" onClick={() => handleAsk()} disabled={asking || !question.trim()}>
-                  {asking ? <><span className="spinner" /> Walking…</> : 'Ask →'}
-                </button>
+              <div className="segmented" style={{ marginBottom: 16 }}>
+                <button className={`seg ${mode === 'repo' ? 'on' : ''}`} onClick={() => setMode('repo')}>Repo question</button>
+                <button className={`seg ${mode === 'symbol' ? 'on' : ''}`} onClick={() => setMode('symbol')}>Symbol (function)</button>
               </div>
-              <div className="chips" style={{ justifyContent: 'flex-start', marginTop: 14 }}>
-                {SAMPLE_QUESTIONS.map((q) => (
-                  <button key={q} className="chip" disabled={asking} onClick={() => handleAsk(q)}>{q}</button>
-                ))}
-              </div>
-              <label className="toggle" style={{ marginTop: 16 }}>
-                <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
-                <span className="track"><span className="thumb" /></span>
-                ⚖ Compare against flat vector RAG
-              </label>
+
+              {mode === 'repo' ? (
+                <>
+                  <div className="input-row" style={{ maxWidth: '100%' }}>
+                    <div className="input-wrap">
+                      <span className="icon">?</span>
+                      <input
+                        className="field"
+                        placeholder="Ask why… e.g. why does this handle X the way it does?"
+                        value={question}
+                        disabled={asking}
+                        onChange={(e) => setQuestion(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleAsk()}
+                      />
+                    </div>
+                    <button className="btn" onClick={() => handleAsk()} disabled={asking || !question.trim()}>
+                      {asking ? <><span className="spinner" /> Walking…</> : 'Ask →'}
+                    </button>
+                  </div>
+                  <div className="chips" style={{ justifyContent: 'flex-start', marginTop: 14 }}>
+                    {SAMPLE_QUESTIONS.map((q) => (
+                      <button key={q} className="chip" disabled={asking} onClick={() => handleAsk(q)}>{q}</button>
+                    ))}
+                  </div>
+                  <label className="toggle" style={{ marginTop: 16 }}>
+                    <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
+                    <span className="track"><span className="thumb" /></span>
+                    ⚖ Compare against flat vector RAG
+                  </label>
+                </>
+              ) : (
+                <>
+                  <div className="input-row" style={{ maxWidth: '100%' }}>
+                    <input
+                      className="field" style={{ paddingLeft: 16, flex: 1 }}
+                      placeholder="file path — e.g. index.js"
+                      value={symFile} disabled={asking}
+                      onChange={(e) => setSymFile(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleAskSymbol()}
+                    />
+                    <input
+                      className="field" style={{ paddingLeft: 16, flex: 1 }}
+                      placeholder="function / class — e.g. run"
+                      value={symName} disabled={asking}
+                      onChange={(e) => setSymName(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleAskSymbol()}
+                    />
+                    <button className="btn" onClick={handleAskSymbol} disabled={asking || !symFile.trim() || !symName.trim()}>
+                      {asking ? <><span className="spinner" /> Walking…</> : 'Why? →'}
+                    </button>
+                  </div>
+                  <p className="hint" style={{ textAlign: 'left', marginTop: 12 }}>
+                    Anchored on the symbol — returns only the commits that touched <b>that function</b>, not the whole file.
+                  </p>
+                </>
+              )}
             </div>
+
+            {symbolInfo && result && (
+              <div className="card card-pad fade-in" style={{ marginBottom: 22, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <span className="cite-badge" style={{ color: '#6ee7a8', background: 'rgba(110,231,168,0.14)', border: '1px solid rgba(110,231,168,0.3)' }}>
+                  {symbolInfo.kind}
+                </span>
+                <b style={{ fontFamily: 'var(--mono)', fontSize: 14 }}>{symbolInfo.name}()</b>
+                <span style={{ color: 'var(--faint)', fontSize: 13 }}>
+                  {symbolInfo.path}:{symbolInfo.start_line}-{symbolInfo.end_line} · {symbolInfo.language}
+                </span>
+                {symbolInfo.url && (
+                  <a className="nav-link" href={symbolInfo.url} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto', fontSize: 13 }}>
+                    view on GitHub ↗
+                  </a>
+                )}
+              </div>
+            )}
 
             {error && <div className="banner" style={{ marginBottom: 22 }}>⚠ {error}</div>}
 
@@ -196,7 +268,7 @@ export default function App() {
                     (files hidden · pan & zoom to explore)
                   </span>
                 </div>
-                <ProvenanceGraph subgraph={fullGraph.subgraph} />
+                <ProvenanceGraph subgraph={fullGraph.subgraph} tall />
               </div>
             ) : (
               <div className="card loading-panel">

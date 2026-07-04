@@ -3,8 +3,8 @@ import ReactFlow, { Background, Controls, Handle, Position } from 'reactflow'
 import 'reactflow/dist/style.css'
 import { colorFor, tint, ENTITY_ORDER } from '../entities'
 
-const COL_GAP = 250
-const ROW_GAP = 82
+const COL_GAP = 340
+const ROW_GAP = 96
 
 // Custom node: colored by entity type, click to open its GitHub source.
 function EntityNode({ data }) {
@@ -53,7 +53,7 @@ function layout(subgraph) {
   return { nodes, edges }
 }
 
-export default function ProvenanceGraph({ subgraph }) {
+export default function ProvenanceGraph({ subgraph, tall = false }) {
   const { nodes, edges } = useMemo(() => layout(subgraph), [subgraph])
   const onNodeClick = useCallback((_, node) => {
     if (node.data?.url) window.open(node.data.url, '_blank', 'noopener')
@@ -62,7 +62,7 @@ export default function ProvenanceGraph({ subgraph }) {
   const present = ENTITY_ORDER.filter((t) => subgraph.nodes.some((n) => n.type === t))
 
   return (
-    <div className="card graph-card fade-in">
+    <div className={`card graph-card fade-in${tall ? ' graph-tall' : ''}`}>
       <div className="graph-head">
         <span className="t">Provenance graph</span>
         <div className="graph-legend">
@@ -79,8 +79,9 @@ export default function ProvenanceGraph({ subgraph }) {
         nodeTypes={nodeTypes}
         onNodeClick={onNodeClick}
         fitView
-        fitViewOptions={{ padding: 0.18 }}
-        minZoom={0.2}
+        fitViewOptions={{ padding: 0.12 }}
+        minZoom={0.06}
+        maxZoom={2.5}
         proOptions={{ hideAttribution: true }}
       >
         <Background color="rgba(255,255,255,0.06)" gap={22} size={1} />

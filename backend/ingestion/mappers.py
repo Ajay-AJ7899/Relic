@@ -91,18 +91,22 @@ def map_repository(repository: dict[str, Any]) -> list[Any]:
     for node in _nodes(repository.get("issues")):
         number = node["number"]
         title = _text(node.get("title"), f"Issue #{number}")
+        discussion = _concat_comments(node)  # where informal assignment often lives
+        assignees = _dedup(
+            reg.person(a.get("login")) for a in _nodes(node.get("assignees"))
+        )
         reg.issues[number] = Issue(
             id=make_id(repo, "Issue", str(number)),
             number=number,
             title=title,
             body=_text(node.get("body"), title),  # empty body -> reuse title
+            discussion=_text(discussion, title),   # empty -> reuse title
             state=(node.get("state") or "OPEN").lower(),
             raised_by=reg.person(_login(node.get("author"))),
+            assigned_to=assignees or None,
         )
 
-    # --- Pull requests: discussion, closes, reviewers, file set -----------
-    # pr_files: PR number -> [File]; used to fill Commit.modifies below.
-    pr_files: dict[int, list[File]] = {}
+    # --- Pull requests: discussion, closes, reviewers ---------------------
     for node in _nodes(repository.get("pullRequests")):
         number = node["number"]
 
@@ -114,8 +118,6 @@ def map_repository(repository: dict[str, Any]) -> list[Any]:
             reg.issues.get(ref["number"])
             for ref in _nodes(node.get("closingIssuesReferences"))
         )
-        files = [reg.file(f["path"]) for f in _nodes(node.get("files")) if f.get("path")]
-        pr_files[number] = files
 
         title = _text(node.get("title"), f"PR #{number}")
         reg.prs[number] = PullRequest(
@@ -123,11 +125,15 @@ def map_repository(repository: dict[str, Any]) -> list[Any]:
             number=number,
             title=title,
             discussion=_text(discussion, title),  # silent PR -> reuse title
+            opened_by=reg.person(_login(node.get("author"))),
             closes=closed_issues or None,
             reviewed_by=reviewers or None,
         )
 
     # --- Commits: authored_by, part_of, modifies --------------------------
+    # `modifies` uses the files THIS commit actually changed (from REST, see
+    # github_client), not the PR's whole file set -- so a 1-file commit links to
+    # exactly one File. The per-file changed-line ranges are stored on the node.
     # Ordering metadata is kept out-of-band (pydantic models reject stray attrs).
     commit_meta: dict[str, dict[str, Any]] = {}
     history = (
@@ -141,19 +147,23 @@ def map_repository(repository: dict[str, Any]) -> list[Any]:
             if ref["number"] in reg.prs
         ]
         part_of = reg.prs[pr_numbers[0]] if pr_numbers else None
-        modifies = _dedup(f for n in pr_numbers for f in pr_files.get(n, []))
+
+        changed = node.get("changedFiles") or []
+        modifies = _dedup(reg.file(cf["path"]) for cf in changed if cf.get("path"))
 
         reg.commits[oid] = Commit(
             id=make_id(repo, "Commit", oid),
             sha=oid,
             message=_text(node.get("message"), f"Commit {oid[:7]}"),
+            committed_at=node.get("committedDate") or "",
             authored_by=reg.person(_login(node.get("author"))),
             part_of=part_of,
             modifies=modifies or None,
+            changed_files=changed or None,
         )
         commit_meta[oid] = {
             "date": node.get("committedDate") or "",
-            "paths": [f.path for f in modifies],
+            "paths": [cf["path"] for cf in changed if cf.get("path")],
         }
 
     _wire_supersedes(reg, commit_meta)
@@ -193,6 +203,18 @@ def _concat_discussion(pr_node: dict[str, Any]) -> str:
         if body:
             parts.append(f"{handle} ({(review.get('state') or '').lower()}): {body}")
     for comment in _nodes(pr_node.get("comments")):
+        handle = _login(comment.get("author")) or "someone"
+        body = (comment.get("body") or "").strip()
+        if body:
+            parts.append(f"{handle}: {body}")
+    return "\n".join(parts)
+
+
+def _concat_comments(node: dict[str, Any]) -> str:
+    """Flatten an issue's comments into one searchable string (assignment,
+    'I'll take this', linked PRs, etc. often live here, not in the body)."""
+    parts: list[str] = []
+    for comment in _nodes(node.get("comments")):
         handle = _login(comment.get("author")) or "someone"
         body = (comment.get("body") or "").strip()
         if body:

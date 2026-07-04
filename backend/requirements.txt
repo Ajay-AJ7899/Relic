@@ -14,5 +14,12 @@ fastembed==0.8.0
 # GitHub GraphQL ingestion
 httpx==0.28.1
 
+# Code layer: AST parsing for symbol extraction (JS/TS/Python + more)
+tree-sitter==0.26.0
+tree-sitter-language-pack==1.12.2
+
+# MCP server (expose get_decision_context to coding assistants)
+mcp==1.28.1
+
 # .env loading
 python-dotenv==1.2.2
