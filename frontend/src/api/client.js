@@ -1,0 +1,58 @@
+// Thin fetch wrappers over the Relic FastAPI backend.
+// In dev, Vite proxies /health, /ingest, /query to the backend (see vite.config.js).
+// Override the base for a deployed backend with VITE_API_BASE.
+
+const BASE = import.meta.env.VITE_API_BASE ?? ''
+
+async function post(path, body) {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.detail || `Request failed (${res.status})`)
+  }
+  return data
+}
+
+export async function checkHealth() {
+  try {
+    const res = await fetch(`${BASE}/health`)
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+// Kicks off ingestion (async) -> { repo_id, status: "processing" }
+export function ingestRepo(repoUrl, depth = 'standard') {
+  return post('/ingest', { repo_url: repoUrl, depth })
+}
+
+// Poll ingest progress -> { status, repo, node_types, repo_totals, ... }
+export async function getIngestStatus(repoId) {
+  const res = await fetch(`${BASE}/ingest/${repoId}/status`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data?.detail || `Status check failed (${res.status})`)
+  return data
+}
+
+// Full ingested subgraph for a repo -> { repo, subgraph }
+export async function getGraph(repoId, files = false) {
+  const res = await fetch(`${BASE}/graph/${repoId}${files ? '?files=true' : ''}`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data?.detail || `Graph load failed (${res.status})`)
+  return data
+}
+
+// -> { answer, chain, citations, subgraph }
+export function askQuestion(question, repoUrl) {
+  return post('/query', { question, repo_url: repoUrl || null })
+}
+
+// Flat vector-RAG baseline (the side-by-side foil) -> { answer, sources }
+export function askNaive(question, repoUrl) {
+  return post('/query/naive', { question, repo_url: repoUrl || null })
+}

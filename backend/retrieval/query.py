@@ -22,7 +22,7 @@ from collections import defaultdict
 from typing import Any, Optional
 
 from backend import config  # noqa: F401  (sets Cognee env before cognee import)
-from backend.retrieval.citations import MEANINGFUL_EDGES, build_citations, describe_node
+from backend.retrieval.citations import build_citations, describe_node
 
 import litellm
 from cognee.infrastructure.databases.graph import get_graph_engine
@@ -30,14 +30,22 @@ from cognee.infrastructure.llm.config import get_llm_config
 from cognee.modules.engine.models.node_set import NodeSet
 from cognee.modules.retrieval.graph_completion_retriever import GraphCompletionRetriever
 
-_MAX_HOPS = 4
-_MAX_SUBGRAPH_NODES = 30
-_MAX_SEEDS = 8
+_MAX_HOPS = 2
+_MAX_SUBGRAPH_NODES = 22
+_MAX_SEEDS = 5
+_FANOUT = 5  # max new neighbors pulled in per expanded node
 
 # Only these node types are expanded during the walk. File and Person are hubs
 # (every commit modifies the same few files), so we include them as terminal
 # leaves but never traverse *through* them — otherwise the walk floods the repo.
 _EXPANDABLE = {"Commit", "PullRequest", "Issue"}
+
+# The decision "spine" — the edges that actually explain *why*. These are
+# prioritized when we cap fan-out. `modifies` (which files changed) rides along
+# but doesn't drive expansion; `supersedes` (same-file lineage) is left out of
+# the walk entirely — it's noise for a "why" question.
+_SPINE_EDGES = {"closes", "part_of", "raised_by", "authored_by", "reviewed_by"}
+_WALK_EDGES = _SPINE_EDGES | {"modifies"}
 
 _SYSTEM_PROMPT = (
     "You are Relic. You explain WHY code is the way it is, using only a provenance "
@@ -113,18 +121,19 @@ def _walk(
     so the walk follows the decision chain (commit -> PR -> issue) instead of
     flooding the whole repo via shared-file hubs.
     """
-    meaningful = [
+    walkable = [
         (s, t, r)
         for s, t, r in edges
-        if r in MEANINGFUL_EDGES
+        if r in _WALK_EDGES
         and s in props_by_id
         and t in props_by_id
         and (members is None or (s in members and t in members))
     ]
-    adj: dict[str, list[str]] = defaultdict(list)
-    for s, t, _ in meaningful:
-        adj[s].append(t)
-        adj[t].append(s)
+    # Typed adjacency (undirected) so we can prefer spine edges when capping.
+    adj: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for s, t, r in walkable:
+        adj[s].append((t, r))
+        adj[t].append((s, r))
 
     def in_scope(n: str) -> bool:
         return n in props_by_id and (members is None or n in members)
@@ -137,11 +146,15 @@ def _walk(
         for node in frontier:
             if props_by_id.get(node, {}).get("type") not in _EXPANDABLE:
                 continue  # terminal leaf (File/Person): don't traverse through it
-            for nb in adj.get(node, []):
+            # spine neighbors first, then modifies; cap fan-out per node
+            neighbors = sorted(adj.get(node, []), key=lambda nr: 0 if nr[1] in _SPINE_EDGES else 1)
+            added = 0
+            for nb, _rel in neighbors:
                 if nb not in visited:
                     visited.add(nb)
                     nxt.append(nb)
-                    if len(visited) >= _MAX_SUBGRAPH_NODES:
+                    added += 1
+                    if added >= _FANOUT or len(visited) >= _MAX_SUBGRAPH_NODES:
                         break
             if len(visited) >= _MAX_SUBGRAPH_NODES:
                 break
@@ -149,7 +162,7 @@ def _walk(
         if not frontier or len(visited) >= _MAX_SUBGRAPH_NODES:
             break
 
-    chain = [(s, t, r) for s, t, r in meaningful if s in visited and t in visited]
+    chain = [(s, t, r) for s, t, r in walkable if s in visited and t in visited]
     return visited, chain
 
 
@@ -248,6 +261,37 @@ async def answer_question(question: str, repo: Optional[str] = None, top_k: int 
         "citations": citations,
         "subgraph": subgraph,
     }
+
+
+async def repo_subgraph(repo: Optional[str] = None, include_files: bool = False) -> dict[str, Any]:
+    """The whole ingested structure for a repo (not a query slice) — for GET /graph.
+
+    File nodes are dropped by default (they're the bulk and least interesting for
+    the decision structure); pass include_files=True to keep them.
+    """
+    props_by_id, edges, nodeset_ids = await _load_graph()
+    slug, nodeset_id = _resolve_repo(repo, nodeset_ids)
+    if repo and nodeset_id is None:
+        raise ValueError(f"Repo '{repo}' has not been ingested.")
+
+    if nodeset_id is not None:
+        members = {s for s, t, r in edges if r == "belongs_to_set" and t == nodeset_id}
+    else:
+        members = {nid for nid, p in props_by_id.items() if p.get("type") != "NodeSet"}
+
+    node_ids = {
+        nid for nid in members
+        if include_files or props_by_id[nid].get("type") != "File"
+    }
+    chain_edges = [
+        (s, t, r) for s, t, r in edges
+        if r in _WALK_EDGES and s in node_ids and t in node_ids
+    ]
+    subgraph = {
+        "nodes": [{"id": nid, **describe_node(props_by_id[nid], slug)} for nid in node_ids],
+        "edges": [{"source": s, "target": t, "relation": r} for s, t, r in chain_edges],
+    }
+    return {"repo": slug, "subgraph": subgraph}
 
 
 def _print(result: dict[str, Any]) -> None:

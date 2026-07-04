@@ -34,3 +34,11 @@ GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 DEFAULT_COMMIT_LIMIT = int(os.environ.get("RELIC_COMMIT_LIMIT", "50"))
 DEFAULT_PR_LIMIT = int(os.environ.get("RELIC_PR_LIMIT", "40"))
 DEFAULT_ISSUE_LIMIT = int(os.environ.get("RELIC_ISSUE_LIMIT", "40"))
+
+# The /ingest API + web toggle pick a named depth; "deep" trades speed for a
+# richer graph. github_client paginates past GitHub's 100-per-page cap, so these
+# can exceed 100 (each extra page is another round trip + more embedding time).
+INGEST_DEPTHS = {
+    "standard": {"commit_limit": DEFAULT_COMMIT_LIMIT, "pr_limit": DEFAULT_PR_LIMIT, "issue_limit": DEFAULT_ISSUE_LIMIT},
+    "deep": {"commit_limit": 150, "pr_limit": 150, "issue_limit": 150},
+}

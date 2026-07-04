@@ -10,8 +10,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from backend import config  # noqa: F401  (sets Cognee env before cognee import)
-from backend.api.schemas import QueryRequest, QueryResponse
+from backend.api.schemas import NaiveQueryResponse, QueryRequest, QueryResponse
 from backend.ingestion.github_client import GitHubError, parse_repo_url
+from backend.retrieval.naive import naive_answer
 from backend.retrieval.query import answer_question
 
 router = APIRouter()
@@ -40,3 +41,13 @@ async def query(req: QueryRequest) -> QueryResponse:
         citations=result["citations"],
         subgraph=result["subgraph"],
     )
+
+
+@router.post("/query/naive", response_model=NaiveQueryResponse)
+async def query_naive(req: QueryRequest) -> NaiveQueryResponse:
+    """Flat vector-RAG baseline over the same data — the side-by-side foil."""
+    try:
+        result = await naive_answer(req.question)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return NaiveQueryResponse(answer=result["answer"], sources=result["sources"])

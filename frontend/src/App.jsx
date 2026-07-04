@@ -1,0 +1,218 @@
+import { useState, useEffect } from 'react'
+import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive } from './api/client'
+import { colorFor, ENTITY_ORDER } from './entities'
+import RepoInput from './components/RepoInput'
+import AnswerPanel from './components/AnswerPanel'
+import CitationList from './components/CitationList'
+import ProvenanceGraph from './components/ProvenanceGraph'
+import ComparePanel from './components/ComparePanel'
+
+const SAMPLE_QUESTIONS = [
+  'Why is this project built the way it is?',
+  'Why was the most contested change made?',
+  'What decisions shaped the core file?',
+]
+
+export default function App() {
+  const [health, setHealth] = useState(null)
+  const [summary, setSummary] = useState(null)   // ingest response
+  const [ingesting, setIngesting] = useState(false)
+  const [question, setQuestion] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [result, setResult] = useState(null)
+  const [naive, setNaive] = useState(null)
+  const [compareMode, setCompareMode] = useState(false)
+  const [fullGraph, setFullGraph] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => { checkHealth().then(setHealth) }, [])
+
+  async function handleIngest(repoUrl, depth) {
+    setError(null); setResult(null); setNaive(null); setFullGraph(null); setIngesting(true)
+    try {
+      const { repo_id } = await ingestRepo(repoUrl, depth)
+      // Ingestion runs in the background; poll until it's done.
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000))
+        const s = await getIngestStatus(repo_id)
+        if (s.status === 'done') { setSummary(s); break }
+        if (s.status === 'error') throw new Error(s.error || 'Ingestion failed')
+      }
+    } catch (e) {
+      setError(e.message || 'Ingestion failed')
+    } finally {
+      setIngesting(false)
+    }
+  }
+
+  async function loadFullGraph() {
+    if (!summary) return
+    setError(null); setResult(null); setNaive(null)
+    try {
+      setFullGraph(await getGraph(summary.repo))
+    } catch (e) {
+      setError(e.message || 'Failed to load full graph')
+    }
+  }
+
+  async function handleAsk(q) {
+    const query = (q ?? question).trim()
+    if (!query || asking) return
+    setQuestion(query); setError(null); setAsking(true); setResult(null); setNaive(null)
+    try {
+      if (compareMode) {
+        const [relic, flat] = await Promise.all([
+          askQuestion(query, summary.repo),
+          askNaive(query, summary.repo),
+        ])
+        setResult(relic); setNaive(flat)
+      } else {
+        setResult(await askQuestion(query, summary.repo))
+      }
+    } catch (e) {
+      setError(e.message || 'Query failed')
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  function reset() {
+    setSummary(null); setResult(null); setNaive(null); setFullGraph(null); setQuestion(''); setError(null)
+  }
+
+  return (
+    <>
+      <div className="shell">
+        <nav className="nav">
+          <div className="brand">
+            <span className="brand-mark">◈</span> Relic
+          </div>
+          <div className="nav-right">
+            <a className="nav-link" href="https://github.com/Photon079/Relic" target="_blank" rel="noreferrer">GitHub</a>
+            <span className="health">
+              <span className={`dot ${health === true ? 'ok' : health === false ? 'bad' : ''}`} />
+              {health === true ? 'API online' : health === false ? 'API offline' : 'connecting…'}
+            </span>
+          </div>
+        </nav>
+      </div>
+
+      <main className="shell">
+        {!summary ? (
+          <section className="hero">
+            <span className="eyebrow">Knowledge graph over a repo's history · <b>not vector RAG</b></span>
+            <h1 className="title">
+              Why is this code<br />the way it is? <span className="grad">Walk the chain.</span>
+            </h1>
+            <p className="subtitle">
+              Point Relic at a public GitHub repo and it reconstructs the decision trail behind any
+              file — code → commit → PR debate → the issue that forced it → the people who decided.
+            </p>
+            <RepoInput onIngest={handleIngest} busy={ingesting} />
+            {error && <div className="banner" style={{ marginTop: 22 }}>⚠ {error}</div>}
+          </section>
+        ) : (
+          <section style={{ padding: '18px 0 40px' }}>
+            {/* repo bar with graph stats */}
+            <div className="card repo-bar fade-in">
+              <div className="repo-id">
+                <span className="brand-mark" style={{ width: 24, height: 24, fontSize: 12 }}>◈</span>
+                <span className="gh">github.com/</span>{summary.repo}
+              </div>
+              <div className="stats">
+                {ENTITY_ORDER.map((t) => summary.node_types?.[t] ? (
+                  <span className="stat" key={t} title="ingested / repo total">
+                    <span className="swatch" style={{ background: colorFor(t) }} />
+                    <b>{summary.node_types[t]}{summary.repo_totals?.[t] ? ` / ${summary.repo_totals[t]}` : ''}</b>
+                    {' '}{t.toLowerCase()}s
+                  </span>
+                ) : null)}
+                <button className="btn ghost" style={{ minHeight: 34, padding: '0 14px', fontSize: 13 }} onClick={loadFullGraph}>
+                  🕸 Full graph
+                </button>
+                <button className="btn ghost" style={{ minHeight: 34, padding: '0 14px', fontSize: 13 }} onClick={reset}>
+                  ↺ New repo
+                </button>
+              </div>
+            </div>
+
+            {/* question bar */}
+            <div className="card card-pad fade-in" style={{ marginBottom: 22 }}>
+              <div className="input-row" style={{ maxWidth: '100%' }}>
+                <div className="input-wrap">
+                  <span className="icon">?</span>
+                  <input
+                    className="field"
+                    placeholder="Ask why… e.g. why does this handle X the way it does?"
+                    value={question}
+                    disabled={asking}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleAsk()}
+                  />
+                </div>
+                <button className="btn" onClick={() => handleAsk()} disabled={asking || !question.trim()}>
+                  {asking ? <><span className="spinner" /> Walking…</> : 'Ask →'}
+                </button>
+              </div>
+              <div className="chips" style={{ justifyContent: 'flex-start', marginTop: 14 }}>
+                {SAMPLE_QUESTIONS.map((q) => (
+                  <button key={q} className="chip" disabled={asking} onClick={() => handleAsk(q)}>{q}</button>
+                ))}
+              </div>
+              <label className="toggle" style={{ marginTop: 16 }}>
+                <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
+                <span className="track"><span className="thumb" /></span>
+                ⚖ Compare against flat vector RAG
+              </label>
+            </div>
+
+            {error && <div className="banner" style={{ marginBottom: 22 }}>⚠ {error}</div>}
+
+            {/* results */}
+            {asking ? (
+              <div className="card loading-panel fade-in">
+                <span className="ring" />
+                <div>Walking the decision chain…</div>
+                <div style={{ fontSize: 12.5, color: 'var(--faint)' }}>
+                  Vector entry → graph traversal → grounded answer
+                </div>
+              </div>
+            ) : result ? (
+              <>
+                {naive && <ComparePanel flat={naive} relic={{ ...result, question }} />}
+                <div className="workspace">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                    <AnswerPanel result={{ ...result, question }} showAnswer={!naive} />
+                    <CitationList citations={result.citations} />
+                  </div>
+                  <ProvenanceGraph subgraph={result.subgraph} />
+                </div>
+              </>
+            ) : fullGraph ? (
+              <div className="fade-in">
+                <div className="section-label" style={{ marginBottom: 10 }}>
+                  Full repo graph · {fullGraph.subgraph.nodes.length} nodes / {fullGraph.subgraph.edges.length} edges
+                  <span style={{ color: 'var(--faint)', fontWeight: 400, textTransform: 'none', letterSpacing: 0, marginLeft: 8 }}>
+                    (files hidden · pan & zoom to explore)
+                  </span>
+                </div>
+                <ProvenanceGraph subgraph={fullGraph.subgraph} />
+              </div>
+            ) : (
+              <div className="card loading-panel">
+                <div style={{ fontSize: 15, color: 'var(--muted)' }}>Ask a question to walk the graph.</div>
+                <div style={{ fontSize: 12.5, color: 'var(--faint)' }}>
+                  Every answer is grounded only in the traversed subgraph — or hit <b>🕸 Full graph</b> to see the whole repo.
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      <footer className="foot shell">
+        Relic · a context layer for codebases · answers grounded in a typed knowledge graph, never invented.
+      </footer>
+    </>
+  )
+}

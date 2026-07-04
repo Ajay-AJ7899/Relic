@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.api.routes_ingest import router as ingest_router
 from backend.api.routes_query import router as query_router
+from backend.api.routes_graph import router as graph_router
 from backend.api.schemas import HealthResponse
 
 app = FastAPI(
@@ -43,3 +44,4 @@ async def health() -> HealthResponse:
 
 app.include_router(ingest_router)
 app.include_router(query_router)
+app.include_router(graph_router)

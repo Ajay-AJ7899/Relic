@@ -15,14 +15,28 @@ from pydantic import BaseModel, Field
 # --- /ingest ----------------------------------------------------------------
 class IngestRequest(BaseModel):
     repo_url: str = Field(..., description="GitHub repo as 'owner/name' or a full URL")
+    depth: str = Field("standard", description="'standard' (fast) or 'deep' (up to 100 each, slower)")
 
 
-class IngestResponse(BaseModel):
+class IngestStartResponse(BaseModel):
+    # POST /ingest returns immediately; poll /ingest/{repo_id}/status for progress.
+    repo_id: str
+    status: str  # "processing"
+
+
+class IngestStatusResponse(BaseModel):
+    status: str  # "processing" | "done" | "error"
+    repo: Optional[str] = None
+    node_count: Optional[int] = None
+    node_types: dict[str, int] = {}      # how many of each we ingested
+    repo_totals: dict[str, int] = {}     # the repo's real totals (issues/PRs/commits)
+    edge_labels: dict[str, int] = {}
+    error: Optional[str] = None
+
+
+class GraphResponse(BaseModel):
     repo: str
-    node_set: str
-    node_count: int
-    node_types: dict[str, int]
-    edge_labels: dict[str, int]
+    subgraph: dict[str, Any]
 
 
 # --- /query -----------------------------------------------------------------
@@ -39,6 +53,13 @@ class QueryResponse(BaseModel):
     chain: list[dict[str, Any]]
     citations: list[dict[str, Any]]
     subgraph: dict[str, Any]
+
+
+class NaiveQueryResponse(BaseModel):
+    # Flat vector-RAG baseline: an answer + the raw snippets it retrieved.
+    # No chain, no linked citations, no subgraph — that absence is the point.
+    answer: str
+    sources: list[dict[str, Any]]
 
 
 # --- /health ----------------------------------------------------------------
