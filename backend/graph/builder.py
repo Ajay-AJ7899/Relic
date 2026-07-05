@@ -133,11 +133,12 @@ async def build_graph(
         "edges_absent": missing_edges,
     }
 
-    # Cloud track: sync the graph to Cognee Cloud when configured (best-effort).
+    # Cloud track: mirror this repo's decision chains to Cognee Cloud when
+    # configured (best-effort via remember(); never fails the local ingest).
     if config.COGNEE_CLOUD_ENABLED:
         from backend.graph.cloud import sync_to_cloud
-        print("        syncing graph to Cognee Cloud...")
-        summary["cloud_sync"] = await sync_to_cloud()
+        print("        syncing decision chains to Cognee Cloud (remember)...")
+        summary["cloud_sync"] = await sync_to_cloud(points, slug)
 
     return summary
 

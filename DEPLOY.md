@@ -60,18 +60,34 @@ Locally, dev needs no `VITE_API_BASE` — Vite proxies `/query`, `/ingest`, `/gr
 
 ## 3. Cognee Cloud (cloud track)
 
-Relic builds the graph locally, then **pushes it to your Cognee Cloud tenant**
-when credentials are present. Set on the backend:
+Relic builds its typed graph locally (the low-level `add_data_points()` path),
+then **mirrors each repo's decision chains into your Cognee Cloud tenant** via
+`cognee.remember()` — every PR (with the issue it closes, who opened/reviewed
+it, and its discussion) and every standalone issue becomes a provenance memory.
+`cognee.recall()` then answers "why" questions **served by the managed tenant**.
+Set on the backend:
 
 ```
 COGNEE_SERVICE_URL = https://<your-tenant>.cognee.ai
 COGNEE_API_KEY     = <your cognee cloud api key>
 ```
 
-With both set, every `/ingest` runs `cognee.push()` to sync the knowledge graph
-to your managed tenant (best-effort — a sync failure never breaks a local
-ingest). Without them, Relic runs fully self-hosted (the open-source track).
-The `/ingest` status includes a `cloud_sync` field reporting the result.
+With both set:
+- every `/ingest` runs `sync_to_cloud()` → `remember()` (best-effort; a sync
+  failure never breaks a local ingest). The `/ingest` status includes a
+  `cloud_sync` field: `{ synced, dataset, documents, run_id }`.
+- `POST /query/cloud` (`{ question, repo_url }`) answers straight from the
+  tenant via `recall()` — proof the cloud instance, not the local graph, is
+  serving the answer.
+
+Without the credentials, Relic runs fully self-hosted (the open-source track)
+and `/query/cloud` returns 400.
+
+> **Why `remember()` and not `push()`?** `cognee.push()` exports a Cognee
+> *dataset*, but Relic's low-level ingestion writes DataPoints directly and
+> registers no dataset — so push has nothing to export. `remember()` builds the
+> cloud memory from the decision chains directly, which is also what makes
+> `recall()` answer well.
 
 ---
 

@@ -59,6 +59,32 @@ async def query_naive(req: QueryRequest) -> NaiveQueryResponse:
     return NaiveQueryResponse(answer=result["answer"], sources=result["sources"])
 
 
+@router.post("/query/cloud")
+async def query_cloud(req: QueryRequest) -> dict:
+    """Answer via Cognee Cloud (recall over the managed tenant) — cloud track.
+
+    Proves the same 'why' question served by the managed Cognee Cloud instance,
+    not the local graph. 400 if cloud credentials aren't configured.
+    """
+    if not config.COGNEE_CLOUD_ENABLED:
+        raise HTTPException(status_code=400, detail="Cognee Cloud is not configured on this backend.")
+    if not req.repo_url:
+        raise HTTPException(status_code=400, detail="repo_url is required for a cloud query.")
+    try:
+        owner, name = parse_repo_url(req.repo_url)
+    except GitHubError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    from backend.graph.cloud import recall_from_cloud
+
+    result = await recall_from_cloud(req.question, f"{owner}/{name}")
+    if result is None:
+        raise HTTPException(status_code=400, detail="Cognee Cloud is not configured on this backend.")
+    if result.get("error"):
+        raise HTTPException(status_code=502, detail=f"Cognee Cloud recall failed: {result['error']}")
+    return result
+
+
 @router.post("/query/symbol", response_model=SymbolQueryResponse)
 async def query_symbol(req: SymbolQueryRequest) -> SymbolQueryResponse:
     """Anchored, symbol-level 'why' — the decision chain behind one function."""
