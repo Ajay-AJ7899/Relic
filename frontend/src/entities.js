@@ -1,10 +1,10 @@
 // Shared entity colors + helpers so the graph and citations read as one system.
 export const ENTITY_COLOR = {
-  Issue: '#f7768e',
-  PullRequest: '#a78bfa',
-  Commit: '#38bdf8',
-  File: '#6ee7a8',
-  Person: '#f5b567',
+  Issue: '#f87171',        // red
+  PullRequest: '#60a5fa',  // blue
+  Commit: '#fbbf24',       // amber
+  File: '#9ca3af',         // slate grey
+  Person: '#86efac',       // light green
 }
 
 export const ENTITY_ORDER = ['Issue', 'PullRequest', 'Commit', 'File', 'Person']

@@ -30,6 +30,10 @@ os.environ.setdefault("CACHING", "false")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 
+# Cognee Cloud (cloud track). When both are set, an ingested graph is pushed to
+# your managed Cognee Cloud tenant. cognee.push() reads these env vars directly.
+COGNEE_CLOUD_ENABLED = bool(os.environ.get("COGNEE_API_KEY") and os.environ.get("COGNEE_SERVICE_URL"))
+
 # Conservative caps for the hackathon / tiny-repo runs (no pagination yet).
 DEFAULT_COMMIT_LIMIT = int(os.environ.get("RELIC_COMMIT_LIMIT", "50"))
 DEFAULT_PR_LIMIT = int(os.environ.get("RELIC_PR_LIMIT", "40"))

@@ -6,6 +6,13 @@ import AnswerPanel from './components/AnswerPanel'
 import CitationList from './components/CitationList'
 import ProvenanceGraph from './components/ProvenanceGraph'
 import ComparePanel from './components/ComparePanel'
+import LandingVisual from './components/LandingVisual'
+
+const STEPS = [
+  { n: '01', t: 'Point at a repo', d: 'Paste any public GitHub repo. Relic pulls its commits, PRs, issues and people into a typed knowledge graph — down to the function.' },
+  { n: '02', t: 'Walk the chain', d: 'Ask why a file or function is the way it is. Relic traverses the real relationships — commit → PR → issue → person — not keyword lookalikes.' },
+  { n: '03', t: 'Get cited answers', d: 'Every claim links back to the exact PR, issue, commit or person on GitHub. Grounded in the graph, never invented.' },
+]
 
 const SAMPLE_QUESTIONS = [
   'Why is this project built the way it is?',
@@ -106,7 +113,7 @@ export default function App() {
       <div className="shell">
         <nav className="nav">
           <div className="brand">
-            <span className="brand-mark">◈</span> Relic
+            <img className="brand-mark" src="/relic-icon-green.svg" alt="Relic logo" /> Relic
           </div>
           <div className="nav-right">
             <a className="nav-link" href="https://github.com/Photon079/Relic" target="_blank" rel="noreferrer">GitHub</a>
@@ -120,24 +127,82 @@ export default function App() {
 
       <main className="shell">
         {!summary ? (
-          <section className="hero">
-            <span className="eyebrow">Knowledge graph over a repo's history · <b>not vector RAG</b></span>
-            <h1 className="title">
-              Why is this code<br />the way it is? <span className="grad">Walk the chain.</span>
-            </h1>
-            <p className="subtitle">
-              Point Relic at a public GitHub repo and it reconstructs the decision trail behind any
-              file — code → commit → PR debate → the issue that forced it → the people who decided.
-            </p>
-            <RepoInput onIngest={handleIngest} busy={ingesting} />
-            {error && <div className="banner" style={{ marginTop: 22 }}>⚠ {error}</div>}
-          </section>
+          <>
+            <section className="hero">
+              <div className="hero-grid">
+                <div className="hero-copy">
+                  <span className="eyebrow">Context layer for codebases · <b>not vector RAG</b></span>
+                  <h1 className="title">
+                    Why is this code<br />the way it is? <span className="grad">Walk the chain.</span>
+                  </h1>
+                  <p className="subtitle">
+                    Point Relic at a public GitHub repo and it reconstructs the decision trail behind any
+                    file — code → commit → PR debate → the issue that forced it → the people who decided.
+                  </p>
+                  <RepoInput onIngest={handleIngest} busy={ingesting} />
+                  {error && <div className="banner" style={{ marginTop: 22 }}>⚠ {error}</div>}
+                </div>
+                <div className="hero-visual-wrap fade-in"><LandingVisual /></div>
+              </div>
+            </section>
+
+            <section className="lp-section">
+              <div className="lp-kicker">How it works</div>
+              <h2 className="lp-h2">From repo to cited answer in three steps.</h2>
+              <div className="steps">
+                {STEPS.map((s) => (
+                  <div className="step card" key={s.n}>
+                    <div className="step-n">{s.n}</div>
+                    <div className="step-t">{s.t}</div>
+                    <div className="step-d">{s.d}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="lp-section">
+              <div className="lp-kicker">Why it's different</div>
+              <h2 className="lp-h2">Flat RAG matches words. Relic walks relationships.</h2>
+              <div className="vs2">
+                <div className="vs2-card">
+                  <div className="vs2-tag muted">Flat vector RAG</div>
+                  <p>Chops history into chunks and returns whatever <em>sounds</em> similar. It matches words,
+                    not relationships — so it can't connect a commit to the issue that forced it, and nothing
+                    it says links back to a source.</p>
+                  <div className="vs2-foot bad">✕ No provenance · no chain · trust it or don't</div>
+                </div>
+                <div className="vs2-card accent">
+                  <div className="vs2-tag grad-tag">Relic · graph walk</div>
+                  <p>Stores typed entities — File, Symbol, Commit, PR, Issue, Person — and traverses the edges
+                    between them. Reconstructs the real decision chain, down to the function, and cites every
+                    claim back to GitHub.</p>
+                  <div className="vs2-foot good">✓ Cited chain · symbol-level · grounded, never invented</div>
+                </div>
+              </div>
+            </section>
+
+            <section className="lp-section">
+              <div className="cap-grid">
+                {[
+                  ['◈', 'Symbol-level history', 'Ask why a single function is the way it is — not the whole file.'],
+                  ['⌘', 'MCP for coding agents', 'Claude Code & Cursor call get_decision_context before editing.'],
+                  ['⟐', 'Provenance graph', 'See the walked subgraph, every node clickable to GitHub.'],
+                  ['⚖', 'Flat-RAG side-by-side', 'Prove the difference live, on the same repo.'],
+                ].map(([ic, t, d]) => (
+                  <div className="cap card" key={t}>
+                    <span className="cap-ic">{ic}</span>
+                    <div><div className="cap-t">{t}</div><div className="cap-d">{d}</div></div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </>
         ) : (
           <section style={{ padding: '18px 0 40px' }}>
             {/* repo bar with graph stats */}
             <div className="card repo-bar fade-in">
               <div className="repo-id">
-                <span className="brand-mark" style={{ width: 24, height: 24, fontSize: 12 }}>◈</span>
+                <img className="brand-mark" src="/relic-icon-green.svg" alt="Relic" style={{ width: 24, height: 24 }} />
                 <span className="gh">github.com/</span>{summary.repo}
               </div>
               <div className="stats">

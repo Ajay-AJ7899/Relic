@@ -1,0 +1,11 @@
+venv/
+**/__pycache__/
+*.pyc
+.cognee/
+frontend/node_modules/
+frontend/dist/
+.git/
+*.pdf
+*.docx
+.env
+relic_prd.md

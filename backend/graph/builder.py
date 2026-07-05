@@ -122,7 +122,7 @@ async def build_graph(
         print(f"        typed edges absent  : {missing_edges} "
               "(repo may not contain that relationship)")
 
-    return {
+    summary = {
         "repo": slug,
         "node_set": node_set.name,
         "node_count": len(points),
@@ -132,6 +132,14 @@ async def build_graph(
         "edges_present": present_edges,
         "edges_absent": missing_edges,
     }
+
+    # Cloud track: sync the graph to Cognee Cloud when configured (best-effort).
+    if config.COGNEE_CLOUD_ENABLED:
+        from backend.graph.cloud import sync_to_cloud
+        print("        syncing graph to Cognee Cloud...")
+        summary["cloud_sync"] = await sync_to_cloud()
+
+    return summary
 
 
 def _summarize_points(points) -> tuple[dict[str, int], dict[str, int]]:
