@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive, askSymbol } from './api/client'
+import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive, askSymbol, askCloud } from './api/client'
 import { colorFor, ENTITY_ORDER } from './entities'
 import RepoInput from './components/RepoInput'
 import AnswerPanel from './components/AnswerPanel'
@@ -29,6 +29,8 @@ export default function App() {
   const [result, setResult] = useState(null)
   const [naive, setNaive] = useState(null)
   const [compareMode, setCompareMode] = useState(false)
+  const [cloudMode, setCloudMode] = useState(false)
+  const [cloudResult, setCloudResult] = useState(null)   // Cognee Cloud recall
   const [fullGraph, setFullGraph] = useState(null)
   const [error, setError] = useState(null)
   const [mode, setMode] = useState('repo')       // 'repo' | 'symbol'
@@ -69,7 +71,15 @@ export default function App() {
   async function handleAsk(q) {
     const query = (q ?? question).trim()
     if (!query || asking) return
-    setQuestion(query); setError(null); setAsking(true); setResult(null); setNaive(null)
+    setQuestion(query); setError(null); setAsking(true); setResult(null); setNaive(null); setCloudResult(null)
+    // Cognee Cloud recall runs in parallel and is best-effort — it never blocks
+    // or fails the local graph-walk answer.
+    if (cloudMode) {
+      setCloudResult({ loading: true })
+      askCloud(query, summary.repo)
+        .then(setCloudResult)
+        .catch((e) => setCloudResult({ error: e.message || 'Cloud recall failed' }))
+    }
     try {
       if (compareMode) {
         const [relic, flat] = await Promise.all([
@@ -104,7 +114,7 @@ export default function App() {
   }
 
   function reset() {
-    setSummary(null); setResult(null); setNaive(null); setFullGraph(null)
+    setSummary(null); setResult(null); setNaive(null); setFullGraph(null); setCloudResult(null)
     setQuestion(''); setSymbolInfo(null); setSymFile(''); setSymName(''); setError(null)
   }
 
@@ -252,11 +262,20 @@ export default function App() {
                       <button key={q} className="chip" disabled={asking} onClick={() => handleAsk(q)}>{q}</button>
                     ))}
                   </div>
-                  <label className="toggle" style={{ marginTop: 16 }}>
-                    <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
-                    <span className="track"><span className="thumb" /></span>
-                    ⚖ Compare against flat vector RAG
-                  </label>
+                  <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginTop: 16 }}>
+                    <label className="toggle">
+                      <input type="checkbox" checked={compareMode} onChange={(e) => setCompareMode(e.target.checked)} />
+                      <span className="track"><span className="thumb" /></span>
+                      ⚖ Compare against flat vector RAG
+                    </label>
+                    {summary.cloud_sync && (
+                      <label className="toggle" title="Answer the same question from your Cognee Cloud tenant (recall)">
+                        <input type="checkbox" checked={cloudMode} onChange={(e) => setCloudMode(e.target.checked)} />
+                        <span className="track"><span className="thumb" /></span>
+                        ☁ Also answer via Cognee Cloud
+                      </label>
+                    )}
+                  </div>
                 </>
               ) : (
                 <>
@@ -324,6 +343,33 @@ export default function App() {
                   </div>
                   <ProvenanceGraph subgraph={result.subgraph} />
                 </div>
+                {cloudResult && (
+                  <div className="card card-pad fade-in" style={{ marginTop: 20, borderColor: 'rgba(96,165,250,0.35)' }}>
+                    <div className="section-label" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      ☁ Cognee Cloud · recall
+                      <span style={{ color: 'var(--faint)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
+                        answered by your managed tenant{cloudResult.dataset ? ` · ${cloudResult.dataset}` : ''}
+                      </span>
+                    </div>
+                    {cloudResult.loading ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--muted)' }}>
+                        <span className="spinner" /> Recalling from Cognee Cloud…
+                      </div>
+                    ) : cloudResult.error ? (
+                      <div style={{ color: 'var(--faint)', fontSize: 13.5 }}>
+                        Cloud recall unavailable — {cloudResult.error}
+                      </div>
+                    ) : cloudResult.answers?.length ? (
+                      <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, color: 'var(--text)' }}>
+                        {cloudResult.answers[0]}
+                      </div>
+                    ) : (
+                      <div style={{ color: 'var(--faint)', fontSize: 13.5 }}>
+                        The tenant returned no memory for this question yet (cloud sync may still be indexing).
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             ) : fullGraph ? (
               <div className="fade-in">
