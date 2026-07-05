@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { checkHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive, askSymbol, askCloud } from './api/client'
+import { checkHealth, waitForHealth, ingestRepo, getIngestStatus, getGraph, askQuestion, askNaive, askSymbol, askCloud } from './api/client'
 import { colorFor, ENTITY_ORDER } from './entities'
 import RepoInput from './components/RepoInput'
 import AnswerPanel from './components/AnswerPanel'
@@ -38,11 +38,30 @@ export default function App() {
   const [symName, setSymName] = useState('')
   const [symbolInfo, setSymbolInfo] = useState(null)
 
-  useEffect(() => { checkHealth().then(setHealth) }, [])
+  // On load, check health once. If the (free-tier) backend is asleep, show a
+  // "waking…" state and keep polling instead of flashing "API offline".
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      if (await checkHealth()) { if (active) setHealth(true); return }
+      if (active) setHealth('waking')
+      const ok = await waitForHealth(() => active)
+      if (active) setHealth(ok)
+    })()
+    return () => { active = false }
+  }, [])
 
   async function handleIngest(repoUrl, depth) {
-    setError(null); setResult(null); setNaive(null); setFullGraph(null); setIngesting(true)
+    setError(null); setResult(null); setNaive(null); setFullGraph(null); setCloudResult(null); setIngesting(true)
     try {
+      // The free-tier backend may be asleep — wake it before ingesting so the
+      // first request doesn't fail on a cold start.
+      if (health !== true) {
+        setHealth('waking')
+        const awake = await waitForHealth(() => true)
+        setHealth(awake)
+        if (!awake) throw new Error('Backend is still waking up — give it a few seconds and try again.')
+      }
       const { repo_id } = await ingestRepo(repoUrl, depth)
       // Ingestion runs in the background; poll until it's done.
       for (;;) {
@@ -128,8 +147,14 @@ export default function App() {
           <div className="nav-right">
             <a className="nav-link" href="https://github.com/Photon079/Relic" target="_blank" rel="noreferrer">GitHub</a>
             <span className="health">
-              <span className={`dot ${health === true ? 'ok' : health === false ? 'bad' : ''}`} />
-              {health === true ? 'API online' : health === false ? 'API offline' : 'connecting…'}
+              <span
+                className={`dot ${health === true ? 'ok' : health === false ? 'bad' : ''}`}
+                style={health === 'waking' ? { background: '#fbbf24' } : undefined}
+              />
+              {health === true ? 'API online'
+                : health === 'waking' ? 'waking backend…'
+                : health === false ? 'API offline'
+                : 'connecting…'}
             </span>
           </div>
         </nav>

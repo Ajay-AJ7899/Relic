@@ -4,12 +4,24 @@
 
 const BASE = import.meta.env.VITE_API_BASE ?? ''
 
-async function post(path, body) {
-  const res = await fetch(`${BASE}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+async function post(path, body, { retryOnNetworkError = true } = {}) {
+  let res
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  } catch (err) {
+    // A network-level failure (TypeError: Failed to fetch) usually means the
+    // free-tier backend was asleep. Wait a beat and retry once — our requests
+    // are idempotent (deterministic node IDs), so a retry is safe.
+    if (retryOnNetworkError && err instanceof TypeError) {
+      await new Promise((r) => setTimeout(r, 4000))
+      return post(path, body, { retryOnNetworkError: false })
+    }
+    throw err
+  }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     throw new Error(data?.detail || `Request failed (${res.status})`)
@@ -24,6 +36,18 @@ export async function checkHealth() {
   } catch {
     return false
   }
+}
+
+// Poll /health until it responds or attempts run out. Handles the free-tier
+// cold start, where the backend can take ~50s to wake (and returns a
+// header-less 502 in the meantime, which the browser reports as a fetch error).
+export async function waitForHealth(isActive = () => true, attempts = 22, interval = 3000) {
+  for (let i = 0; i < attempts; i++) {
+    if (!isActive()) return false
+    if (await checkHealth()) return true
+    await new Promise((r) => setTimeout(r, interval))
+  }
+  return false
 }
 
 // Kicks off ingestion (async) -> { repo_id, status: "processing" }
